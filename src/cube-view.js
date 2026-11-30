@@ -11,14 +11,14 @@ const axes = {
 const isWideTurn = move => /^[urfdlb]/.test(move ?? '');
 
 const palette = {
-  U: ['#fff65b', '#e7dc1c'], R: ['#ff9062', '#eb673e'],
+  U: ['#fff65b', '#e7dc1c'], R: ['#ffb43e', '#ed841a'],
   F: ['#60d8ab', '#28ac82'], D: ['#f7f7ee', '#c2c9cc'],
-  L: ['#f86d87', '#cb405b'], B: ['#6fa9ff', '#3d6fe3'],
+  L: ['#df2b50', '#a90f32'], B: ['#6fa9ff', '#3d6fe3'],
 };
 const mutedSticker = ['#586471', '#3b4652'];
 const mutedCenters = {
-  U: ['#aba855', '#726f34'], R: ['#ac7762', '#70482f'], F: ['#6ba48c', '#426757'],
-  D: ['#9ba2a7', '#6a7177'], L: ['#a9727e', '#67404e'], B: ['#728ab4', '#455a83'],
+  U: ['#aba855', '#726f34'], R: ['#d09142', '#925418'], F: ['#6ba48c', '#426757'],
+  D: ['#9ba2a7', '#6a7177'], L: ['#a94f66', '#69283e'], B: ['#728ab4', '#455a83'],
 };
 const add = (a, b) => a.map((value, i) => value + b[i]);
 const scale = (v, k) => v.map(n => n * k);

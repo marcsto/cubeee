@@ -36,6 +36,19 @@ test('a new draw varies a single-case group, and navigating back restores its po
   }
 });
 
+test('standard random practice draws all 41 standard cases without repeats or advanced cases', () => {
+  const order = new PracticeOrder('standard');
+  const drawn = new Set();
+  let item;
+  for (let index = 0; index < 41; index++) {
+    item = order.next(item);
+    assert.notEqual(item.category, 'Advanced');
+    drawn.add(item.id);
+  }
+  assert.deepEqual(drawn, new Set(cases.filter(item => item.category !== 'Advanced').map(item => item.id)));
+  assert.equal(drawn.size, 41);
+});
+
 test('guided and virtual retries can restore every sticker of a nonstandard start', async () => {
   const item = practicePosition(cases[0], 2, 1);
   // A physical cube can match the case while having different last-layer stickers.

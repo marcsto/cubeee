@@ -143,8 +143,8 @@ h1 { font-size: clamp(38px, 4.1vw, 56px); line-height: 1.09; letter-spacing: -.0
 .pair-colors { display: flex; gap: 3px; }
 .pair-colors > i { height: 8px; width: 8px; border-radius: 2px; background: #f7f5e6; }
 .pair-colors > i[data-color="green"] { background: #48c999; }
-.pair-colors > i[data-color="orange"] { background: #f58558; }
-.pair-colors > i[data-color="red"] { background: #f86d87; }
+.pair-colors > i[data-color="orange"] { background: #ffb43e; }
+.pair-colors > i[data-color="red"] { background: #df2b50; }
 .pair-colors > i[data-color="blue"] { background: #6fa9ff; }
 .pair-colors > i[data-color="yellow"] { background: #f5e62d; }
 .case-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }

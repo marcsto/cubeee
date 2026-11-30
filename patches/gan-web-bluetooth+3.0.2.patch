@@ -1,16 +1,144 @@
 diff --git a/node_modules/gan-web-bluetooth/dist/esm/index.mjs b/node_modules/gan-web-bluetooth/dist/esm/index.mjs
-index 865df42..aab0619 100644
+index 865df42..2376541 100644
 --- a/node_modules/gan-web-bluetooth/dist/esm/index.mjs
 +++ b/node_modules/gan-web-bluetooth/dist/esm/index.mjs
-@@ -1261,9 +1261,8 @@ async function autoRetrieveMacAddress(device) {
+@@ -424,12 +424,13 @@ class GanCubeClassicConnection {
+                 cubeEvents.forEach(e => this.events$.next(e));
+             }
+         };
+-        this.onDisconnect = async () => {
++        this.onDisconnect = () => {
++            if (this.events$.isStopped)
++                return;
+             this.device.removeEventListener('gattserverdisconnected', this.onDisconnect);
+             this.stateCharacteristic.removeEventListener('characteristicvaluechanged', this.onStateUpdate);
+             this.events$.next({ timestamp: now(), type: "DISCONNECT" });
+-            this.events$.unsubscribe();
+-            return this.stateCharacteristic.stopNotifications().catch(() => { });
++            this.events$.complete();
+         };
+         this.device = device;
+         this.commandCharacteristic = commandCharacteristic;
+@@ -438,12 +439,26 @@ class GanCubeClassicConnection {
+         this.driver = driver;
+         this.events$ = new Subject();
+     }
+-    static async create(device, commandCharacteristic, stateCharacteristic, encrypter, driver) {
++    static async create(device, commandCharacteristic, stateCharacteristic, encrypter, driver, signal) {
++        signal.throwIfAborted();
+         var conn = new GanCubeClassicConnection(device, commandCharacteristic, stateCharacteristic, encrypter, driver);
+         conn.device.addEventListener('gattserverdisconnected', conn.onDisconnect);
+         conn.stateCharacteristic.addEventListener('characteristicvaluechanged', conn.onStateUpdate);
+-        await conn.stateCharacteristic.startNotifications();
+-        return conn;
++        signal.addEventListener('abort', conn.onDisconnect, { once: true });
++        try {
++            await conn.stateCharacteristic.startNotifications();
++            signal.throwIfAborted();
++            if (!device.gatt.connected)
++                throw new DOMException('The cube disconnected during setup.', 'NetworkError');
++            return conn;
++        }
++        catch (error) {
++            await conn.disconnect();
++            throw error;
++        }
++        finally {
++            signal.removeEventListener('abort', conn.onDisconnect);
++        }
+     }
+     get deviceName() {
+         return this.device.name || "GAN-XXXX";
+@@ -462,10 +477,13 @@ class GanCubeClassicConnection {
+         }
+     }
+     async disconnect() {
+-        await this.onDisconnect();
++        if (this.events$.isStopped)
++            return;
++        // Release GATT first. A sleeping cube may never acknowledge stopNotifications().
+         if (this.device.gatt?.connected) {
+             this.device.gatt?.disconnect();
+         }
++        this.onDisconnect();
+     }
+ }
+ /**
+@@ -1261,9 +1279,8 @@ async function autoRetrieveMacAddress(device) {
   * @param customMacAddressProvider Optional custom provider for cube MAC address
   * @returns Object representing connection API and state
   */
 -async function connectGanCube(customMacAddressProvider) {
 -    // Request user for the bluetooth device (popup selection dialog)
 -    var device = await navigator.bluetooth.requestDevice({
-+async function connectGanCube(customMacAddressProvider, permittedDevice) {
++async function connectGanCube(customMacAddressProvider, permittedDevice, attemptSignal) {
 +    var device = permittedDevice ?? await navigator.bluetooth.requestDevice({
          filters: [
              { namePrefix: "GAN" },
              { namePrefix: "MG" },
+@@ -1281,9 +1298,38 @@ async function connectGanCube(customMacAddressProvider) {
+     device.mac = mac;
+     // Create encryption salt from MAC address bytes placed in reverse order
+     var salt = new Uint8Array(device.mac.split(/[:-\s]+/).map((c) => parseInt(c, 16)).reverse());
++    // Time out the Bluetooth operations without timing out the picker or the MAC address prompt.
++    const deadline = new AbortController();
++    const signal = attemptSignal ? AbortSignal.any([attemptSignal, deadline.signal]) : deadline.signal;
++    signal.throwIfAborted();
++    let rejectSetup;
++    const cancelled = new Promise((_, reject) => { rejectSetup = reject; });
++    const onAbort = () => {
++        rejectSetup(signal.reason);
++        device.gatt.disconnect();
++    };
++    signal.addEventListener('abort', onAbort, { once: true });
++    const timer = setTimeout(() => deadline.abort(new DOMException('Bluetooth setup timed out.', 'NetworkError')), 12000);
++    try {
++        return await Promise.race([connectCubeGatt(device, salt, signal), cancelled]);
++    }
++    catch (error) {
++        if (!signal.aborted && device.gatt.connected)
++            device.gatt.disconnect();
++        throw error;
++    }
++    finally {
++        clearTimeout(timer);
++        signal.removeEventListener('abort', onAbort);
++    }
++}
++
++async function connectCubeGatt(device, salt, signal) {
+     // Connect to GATT and get device primary services
+     var gatt = await device.gatt.connect();
++    signal.throwIfAborted();
+     var services = await gatt.getPrimaryServices();
++    signal.throwIfAborted();
+     var conn = null;
+     // Resolve type of connected cube device and setup appropriate encryption / protocol driver
+     for (let service of services) {
+@@ -1294,7 +1340,7 @@ async function connectGanCube(customMacAddressProvider) {
+             let key = device.name?.startsWith('AiCube') ? GAN_ENCRYPTION_KEYS[1] : GAN_ENCRYPTION_KEYS[0];
+             let encrypter = new GanGen2CubeEncrypter(new Uint8Array(key.key), new Uint8Array(key.iv), salt);
+             let driver = new GanGen2ProtocolDriver();
+-            conn = await GanCubeClassicConnection.create(device, commandCharacteristic, stateCharacteristic, encrypter, driver);
++            conn = await GanCubeClassicConnection.create(device, commandCharacteristic, stateCharacteristic, encrypter, driver, signal);
+             break;
+         }
+         else if (serviceUUID == GAN_GEN3_SERVICE) {
+@@ -1303,7 +1349,7 @@ async function connectGanCube(customMacAddressProvider) {
+             let key = GAN_ENCRYPTION_KEYS[0];
+             let encrypter = new GanGen3CubeEncrypter(new Uint8Array(key.key), new Uint8Array(key.iv), salt);
+             let driver = new GanGen3ProtocolDriver();
+-            conn = await GanCubeClassicConnection.create(device, commandCharacteristic, stateCharacteristic, encrypter, driver);
++            conn = await GanCubeClassicConnection.create(device, commandCharacteristic, stateCharacteristic, encrypter, driver, signal);
+             break;
+         }
+         else if (serviceUUID == GAN_GEN4_SERVICE) {
+@@ -1312,7 +1358,7 @@ async function connectGanCube(customMacAddressProvider) {
+             let key = GAN_ENCRYPTION_KEYS[0];
+             let encrypter = new GanGen4CubeEncrypter(new Uint8Array(key.key), new Uint8Array(key.iv), salt);
+             let driver = new GanGen4ProtocolDriver();
+-            conn = await GanCubeClassicConnection.create(device, commandCharacteristic, stateCharacteristic, encrypter, driver);
++            conn = await GanCubeClassicConnection.create(device, commandCharacteristic, stateCharacteristic, encrypter, driver, signal);
+             break;
+         }
+     }

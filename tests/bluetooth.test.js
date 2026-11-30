@@ -1,7 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { build } from 'vite';
 import { BluetoothCube } from '../src/bluetooth.js';
 import { ganState, solved } from '../src/cube.js';
+
+// Bundle the patched browser entry so its CommonJS AES dependency loads as it does in the app.
+const [{ output: [{ code }] }] = await build({
+  configFile: false,
+  logLevel: 'silent',
+  build: {
+    write: false,
+    minify: false,
+    target: 'esnext',
+    lib: { entry: fileURLToPath(import.meta.resolve('gan-web-bluetooth')), formats: ['es'], fileName: 'gan' },
+  },
+});
+const { connectGanCube } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 
 async function connectCube(t, adapter = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
@@ -37,6 +52,60 @@ async function connectCube(t, adapter = {}) {
   };
   return { cube, device, commands, turn, selections, drop: () => emit({ type: 'DISCONNECT' }) };
 }
+
+function fakeGanGatt() {
+  const device = Object.assign(new EventTarget(), { name: 'GAN i4' });
+  const notifications = Object.assign(new EventTarget(), {
+    async startNotifications() {},
+    stopNotifications() { return new Promise(() => {}); },
+  });
+  device.gatt = {
+    connected: false,
+    async connect() { this.connected = true; return this; },
+    disconnect() { this.connected = false; },
+    async getPrimaryServices() {
+      return [{ uuid: '00000010-0000-fff7-fff6-fff5fff4fff0', async getCharacteristic() { return notifications; } }];
+    },
+  };
+  return device;
+}
+
+const ganAddress = async () => 'AA:BB:CC:DD:EE:FF';
+
+test('GAN teardown releases GATT even if stopping notifications would hang', async () => {
+  const device = fakeGanGatt();
+  const conn = await connectGanCube(ganAddress, device);
+  const states = [];
+  conn.events$.subscribe(event => states.push([event.type, device.gatt.connected]));
+  const closing = conn.disconnect();
+  assert.equal(device.gatt.connected, false);
+  await closing;
+  assert.deepEqual(states, [['DISCONNECT', false]]);
+  const reopened = await connectGanCube(ganAddress, device);
+  assert.equal(device.gatt.connected, true);
+  await reopened.disconnect();
+});
+
+test('a stuck native GATT connect expires and its late result cannot disturb a retry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const device = fakeGanGatt();
+  const normalConnect = device.gatt.connect;
+  const normalServices = device.gatt.getPrimaryServices;
+  let finishFirst, serviceReads = 0;
+  device.gatt.connect = () => new Promise(resolve => { finishFirst = resolve; });
+  device.gatt.getPrimaryServices = async () => { serviceReads++; return normalServices(); };
+  const pending = connectGanCube(ganAddress, device);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(12_000);
+  await assert.rejects(pending, { name: 'NetworkError', message: 'Bluetooth setup timed out.' });
+  device.gatt.connect = normalConnect;
+  const reopened = await connectGanCube(ganAddress, device);
+  finishFirst(device.gatt);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(serviceReads, 1);
+  assert.equal(device.gatt.connected, true);
+  await reopened.disconnect();
+});
 
 test('sync reads the GAN, solved calibration corrects its baseline, and turns stay aligned', async t => {
   const { cube, device, commands, turn } = await connectCube(t);
@@ -159,6 +228,30 @@ test('a failed wake connection keeps listening for the next wake', async t => {
   assert.equal(cube.status, 'disconnected');
   assert.equal(attempts, 1);
   t.mock.timers.tick(60_000);
+  advertise();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(cube.status, 'connected');
+  assert.equal(attempts, 2);
+});
+
+test('a failed manual reconnect after idling can recover from advertisements in the same tab', async t => {
+  const { cube, device } = await connectCube(t);
+  device.watchAdvertisements = async () => {};
+  const connect = cube.connectGanCube;
+  let attempts = 0;
+  cube.connectGanCube = (...args) => {
+    if (++attempts === 1) throw new DOMException('The cube is still asleep', 'NetworkError');
+    return connect(...args);
+  };
+  t.mock.timers.tick(15 * 60_000);
+  await cube.connect();
+  assert.equal(cube.status, 'disconnected');
+  const advertise = () => device.dispatchEvent(new Event('advertisementreceived'));
+  for (let i = 0; i < 10; i++) {
+    advertise();
+    t.mock.timers.tick(1000);
+  }
+  assert.equal(attempts, 1);
   advertise();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(cube.status, 'connected');

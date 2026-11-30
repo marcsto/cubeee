@@ -2,6 +2,7 @@ import { cases, practicePosition } from './trainer.js';
 
 export const caseGroups = [
   { id: 'all', label: 'All cases', items: cases },
+  { id: 'standard', label: 'Standard cases', items: cases.filter(item => item.category !== 'Advanced') },
   { id: 'easy', label: 'Easy inserts', items: cases.filter(item => item.title === 'Easy insert') },
   { id: 'fundamentals', label: 'Fundamentals', items: cases.filter(item => item.category === 'Fundamentals') },
   { id: 'white-up', label: 'White facing up', items: cases.filter(item => item.title === 'White facing up') },

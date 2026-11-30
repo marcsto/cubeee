@@ -75,8 +75,7 @@ export class BluetoothCube {
   }
 
   async prepareReconnect() {
-    this.stopWatching();
-    if (this.status !== 'disconnected' || this.suspended) return;
+    if (this.discovery || this.status !== 'disconnected' || this.suspended) return;
     const discovery = new AbortController();
     const { signal } = discovery;
     this.discovery = discovery;
@@ -95,15 +94,17 @@ export class BluetoothCube {
       } catch { /* The device selected in this tab can still be reused. */ }
     }
     const device = this.cachedDevice;
-    if (signal.aborted || !this.wakeAllowed || globalThis.document?.hidden || !device) return;
+    if (signal.aborted) return;
+    if (!this.wakeAllowed || globalThis.document?.hidden || !device) return this.stopWatching();
     if (device.id === this.resumeId) return this.connect({ automatic: true, resume: true });
-    if (!device.watchAdvertisements) return;
+    if (!device.watchAdvertisements) return this.stopWatching();
     try {
       device.addEventListener('advertisementreceived', () => {
         if (signal.aborted || globalThis.document?.hidden) return;
+        const now = Date.now();
+        if (now < this.wakeRetryAt) return;
         if (this.lastAdvertisementAt !== undefined) {
           // A cube can continue advertising after we release GATT. Wait for a new burst.
-          const now = Date.now();
           const quietMs = now - this.lastAdvertisementAt;
           this.lastAdvertisementAt = now;
           if (quietMs < wakeQuietMs) return;
@@ -112,7 +113,7 @@ export class BluetoothCube {
       }, { signal });
       await device.watchAdvertisements({ signal });
     } catch {
-      discovery.abort();
+      if (this.discovery === discovery) this.stopWatching();
     }
   }
 
@@ -126,16 +127,19 @@ export class BluetoothCube {
     const permitted = pick ? undefined : this.cachedDevice;
     if (automatic && !permitted) return;
     this.lastAdvertisementAt = undefined;
+    this.wakeRetryAt = 0;
     this.resumeId = undefined;
-    const attempt = this.attempt = Symbol();
+    const attempt = this.attempt = new AbortController();
     this.status = 'connecting';
     this.callbacks.change();
-    let selectedDevice, deviceId, account, accountAddress, usedSavedAddress;
+    let selectedDevice, deviceId, account, accountAddress, usedSavedAddress, needsAddress;
     try {
       const connection = await this.connectGanCube(async (device, fallback) => {
-        if (this.closing) await this.closing;
-        if (this.attempt !== attempt) throw new Error('Bluetooth connection cancelled.');
-        if (fallback && automatic) throw new Error('Choose Reconnect Cube to enter its Bluetooth address.');
+        attempt.signal.throwIfAborted();
+        if (fallback && automatic) {
+          needsAddress = true;
+          throw new Error('Choose Reconnect Cube to enter its Bluetooth address.');
+        }
         if (fallback) return this.callbacks.address(device.name ?? 'GAN i4');
         selectedDevice = device;
         deviceId = device.id;
@@ -144,10 +148,11 @@ export class BluetoothCube {
         let cached;
         try { cached = normalizeAddress(localStorage.getItem(`cubeee:mac:${deviceId}`)); } catch { /* Storage can be disabled. */ }
         if (!cached) accountAddress = await readSavedAddress(account);
+        attempt.signal.throwIfAborted();
         const saved = cached || accountAddress;
         usedSavedAddress = Boolean(saved);
         return saved || null;
-      }, permitted);
+      }, permitted, attempt.signal);
       if (this.attempt !== attempt) {
         await connection.disconnect();
         return;
@@ -184,21 +189,18 @@ export class BluetoothCube {
         if (this.battery === undefined) this.requestBattery();
       }, batteryRetry);
     } catch (error) {
-      if (this.attempt !== attempt) {
-        if (!this.attempt && selectedDevice?.gatt?.connected) selectedDevice.gatt.disconnect();
-        return;
-      }
-      const retryAddress = this.conn && usedSavedAddress && error.name === 'TimeoutError';
+      if (this.attempt !== attempt) return;
+      const retryAddress = !automatic && this.conn && usedSavedAddress && error.name === 'TimeoutError';
       if (retryAddress) {
         this.retryAddressFor.add(deviceId);
         try { localStorage.removeItem(`cubeee:mac:${deviceId}`); } catch { /* Storage can be disabled. */ }
       }
-      // Setup can fail after GATT connects but before the library returns a connection.
-      if (!this.conn && selectedDevice?.gatt?.connected) selectedDevice.gatt.disconnect();
-      const wakeFailed = automatic && !resume && error.name === 'NetworkError';
-      if (wakeFailed) this.lastAdvertisementAt = Date.now();
-      await this.disconnect(true, (resume || wakeFailed) && !retryAddress);
+      const watchForWake = Boolean(permitted && !retryAddress && !needsAddress);
+      if (watchForWake && !resume) this.wakeRetryAt = Date.now() + wakeQuietMs;
+      await this.disconnect(true, watchForWake);
       if (retryAddress) this.callbacks.error('The cube did not respond with the saved address. Wake it and reconnect to try a fresh address.');
+      else if (needsAddress) this.callbacks.error(error.message);
+      else if (automatic) return;
       else if (permitted) {
         this.callbacks.error('Wake the cube and try Reconnect Cube. Use “Choose cube…” to open the Bluetooth picker.');
       } else if (selectedDevice && (error.name === 'NetworkError' || /connection attempt failed/i.test(error.message))) {
@@ -213,11 +215,11 @@ export class BluetoothCube {
     if (!this.conn) throw new Error('Connect the cube before syncing its state.');
     if (resetToSolved && this.syncing) throw new Error('A sync is in progress. Try calibration again when it finishes.');
     if (this.syncing) return this.syncing;
-    this.syncing = this.requestState(this.conn, resetToSolved);
+    const syncing = this.syncing = this.requestState(this.conn, resetToSolved);
     try {
-      return await this.syncing;
+      return await syncing;
     } finally {
-      this.syncing = null;
+      if (this.syncing === syncing) this.syncing = null;
     }
   }
 
@@ -248,13 +250,13 @@ export class BluetoothCube {
       await connection.sendCubeCommand({ type: 'REQUEST_RESET' });
       if (connection !== this.conn) throw new Error('Bluetooth connection closed.');
     }
-    let timer;
+    let timer, waitForState;
     const response = new Promise((resolve, reject) => {
       const timeoutMessage = resetToSolved
         ? 'The cube did not confirm a solved state. Keep it still and try calibration again.'
         : 'No valid state received. Wake the cube and check its Bluetooth MAC address.';
       timer = setTimeout(() => reject(new DOMException(timeoutMessage, 'TimeoutError')), 6000);
-      this.waiting = (error, cube) => {
+      waitForState = this.waiting = (error, cube) => {
         if (error) reject(error);
         else if (!resetToSolved || cube.isSolved()) resolve(cube);
       };
@@ -264,13 +266,13 @@ export class BluetoothCube {
       return cube;
     } finally {
       clearTimeout(timer);
-      this.waiting = null;
+      if (this.waiting === waitForState) this.waiting = null;
     }
   }
 
   handle(event) {
     if (event.type === 'DISCONNECT') {
-      this.disconnect(false, this.status === 'connected');
+      this.disconnect(false, this.status === 'connected' || Boolean(this.cachedDevice));
       this.callbacks.disconnect();
       this.callbacks.error('Cube disconnected. Reconnect to continue tracking your GAN.');
     } else if (event.type === 'FACELETS' && validFacelets(event.facelets)) {
@@ -316,9 +318,14 @@ export class BluetoothCube {
 
   async disconnect(close = true, watchForWake = false) {
     const connection = this.conn;
+    this.attempt?.abort();
     this.attempt = null;
     this.stopWatching();
     this.wakeAllowed = watchForWake;
+    if (!watchForWake) {
+      this.lastAdvertisementAt = undefined;
+      this.wakeRetryAt = 0;
+    }
     clearTimeout(this.idleTimer);
     clearTimeout(this.batteryRetryTimer);
     this.batteryRequest = null;
@@ -327,13 +334,11 @@ export class BluetoothCube {
     this.status = 'disconnected';
     this.battery = undefined;
     this.orientation = undefined;
-    if (this.waiting) this.waiting(new Error('Bluetooth connection closed.'));
+    this.waiting?.(new Error('Bluetooth connection closed.'));
+    this.waiting = null;
+    this.syncing = null;
     this.callbacks.change();
-    if (connection && close) {
-      this.closing = connection.disconnect().catch(() => {});
-      await this.closing;
-      this.closing = null;
-    }
+    if (connection && close) await connection.disconnect().catch(() => {});
     if (this.status === 'disconnected') await this.prepareReconnect();
   }
 }

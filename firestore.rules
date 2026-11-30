@@ -32,7 +32,7 @@ service cloud.firestore {
       let value = data.value;
       return data.keys().hasOnly(['key', 'value']) && data.key is string
         && (data.key == 'order'
-          ? value in ['ordered', 'all', 'easy', 'fundamentals', 'white-up', 'in-slot', 'advanced', 'wrong-edge', 'wrong-corner']
+          ? value in ['ordered', 'all', 'standard', 'easy', 'fundamentals', 'white-up', 'in-slot', 'advanced', 'wrong-edge', 'wrong-corner']
           : validSolution(data.key, value)
             || (value is map && value.keys().hasOnly(['choice', 'grip'])
               && validSolution(data.key, value.choice) && value.grip is string
