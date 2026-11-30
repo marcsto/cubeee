@@ -118,13 +118,13 @@ test('shortcut half turns do not leak into the new attempt; later top turns do',
   }
 });
 
-test('normal virtual practice still advances with either side face and retries with U2', () => {
-  for (const move of ['L', "R'", 'U2']) {
+test('normal virtual practice advances with U and retries with U prime', () => {
+  for (const [move, expected] of [['U', 'next'], ["U'", 'retry'], ['L', 'next'], ["R'", 'next'], ['U2', 'retry']]) {
     const gestures = new PracticeGestures();
     let action;
     const state = { complete: true, ready: false, retry: () => { action = 'retry'; }, next: () => { action = 'next'; } };
     assert.equal(gestures.handle({ move, local: 1000 }, state), true);
-    assert.equal(action, move === 'U2' ? 'retry' : 'next');
+    assert.equal(action, expected);
     Object.assign(state, { complete: false, ready: true });
     assert.equal(gestures.handle({ move, local: 1050 }, state), move !== 'U2');
     gestures.reset();

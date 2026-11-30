@@ -16,7 +16,7 @@ export class PracticeGestures {
     if (ready && previous?.move === turn.move && elapsedBetween(previous, turn) <= halfTurnWindow) return true;
     if (!complete) return false;
 
-    if (face === 'U') retry();
+    if (face === 'U' && (!next || turn.move !== 'U')) retry();
     else if (next) next();
     else return true;
     if (turn.move[1] !== '2') this.previous = turn;

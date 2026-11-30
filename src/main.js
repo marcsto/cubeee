@@ -579,7 +579,7 @@ function timedPairMarkup() {
 
 function reviewMarkup() {
   const gestureHint = trainer === virtualTrainer && bluetooth.status === 'connected'
-    ? '<p class="phase-copy">Turn the left or right face for the next case. Turn the top layer to retry.</p>' : '';
+    ? '<p class="phase-copy">Turn the top layer counterclockwise (U′) to retry or clockwise (U) for the next case.</p>' : '';
   return `<div class="phase-card" data-practice-result><div class="section-line"><h3>Pair solved</h3><span class="live-badge connected">${icon('Check')} Complete</span></div>
     ${gestureHint}
     <p class="your-turns">Your turns <code>${notation(trainer.result.sequence)}</code></p>
