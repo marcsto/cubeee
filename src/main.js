@@ -62,6 +62,7 @@ let preview = null;
 let previewTimer;
 let gripOverride;
 let showPairSolutions = true;
+let pairHintShown = false;
 let slotHintShown = false;
 let renderedPracticeStart;
 let renderedFullLog;
@@ -298,11 +299,7 @@ function updateFull(previousPhase) {
   } else if (full.phase !== 'review' || previousPhase !== full.phase) renderWork();
 }
 
-function visibleTargets() {
-  if (page === 'practice') {
-    if (trainer.item.varied) return slotHintShown || trainer.phase === 'results' ? [trainer.item.slot] : [];
-    return trainer === virtualTrainer ? [] : [trainer.item.slot];
-  }
+function fullTargets() {
   if (page !== 'full') return [];
   if (full.phase === 'review' || full.phase.includes('drill')) return full.step?.slots ?? [];
   return full.targetSlot !== null && (full.phase === 'ready' || full.phase === 'solving') ? [full.targetSlot] : [];
@@ -313,23 +310,38 @@ function pairColors(slot) {
 }
 
 function renderTargetGuide() {
-  const targets = visibleTargets();
-  live.setTargets(targets);
   const guide = $('#pair-guide');
-  const varied = page === 'practice' && trainer.item.varied;
-  const key = varied ? `practice-${trainer.item.slot}-${slotHintShown}-${trainer.phase}` : targets.join(',');
-  if ((guide.dataset.targets ?? '') === key) return;
-  guide.dataset.targets = key;
-  guide.hidden = !varied && targets.length === 0;
-  if (varied) {
-    const slot = trainer.item.slot;
+  if (page === 'practice') {
+    const { item, phase } = trainer;
+    const slot = item.slot;
+    const showSlot = item.varied ? slotHintShown || phase === 'results' : trainer !== virtualTrainer;
+    const showPair = showSlot || pairHintShown;
+    live.setTargets(showPair ? [slot] : [], { showDestination: showSlot });
+    const canShowSlot = item.varied && practiceIsSolving();
+    const key = `practice-${slot}-${showPair}-${showSlot}-${canShowSlot}`;
+    if (guide.dataset.targets === key) return;
+    guide.dataset.targets = key;
+    guide.hidden = false;
     const colors = pairColors(slot);
-    guide.innerHTML = `<div class="target-details"><span class="target-caption">Target pair</span>
-      <div class="target-row"><span class="pair-colors" aria-hidden="true">${colors.map(color => `<i data-color="${color}"></i>`).join('')}</span>
-      <span>${colors.join(', ')}</span>${targets.length ? `<strong>${slots[slot]}</strong>` : ''}</div></div>
-      ${practiceIsSolving() ? `<button class="button ghost solution-toggle" data-action="slot-hint" aria-pressed="${slotHintShown}">${slotHintShown ? 'Hide slot' : 'Show slot'}</button>` : ''}`;
+    guide.innerHTML = `<div class="target-details practice-target">
+      <span class="target-caption">Target pair</span>
+      ${[['Corner', colors], ['Edge', colors.slice(1)]].map(([piece, stickers]) => `<div class="target-row">
+        <strong>${piece}</strong><span class="pair-colors" aria-hidden="true">${stickers.map(color => `<i data-color="${color}"></i>`).join('')}</span>
+        <span>${stickers.join(', ')}</span></div>`).join('')}
+      ${showPair ? `<small><i class="marker-key"></i> Target pieces${showSlot ? `<i class="marker-key destination"></i> ${slots[slot]} slot` : ''}</small>` : ''}
+      </div><div class="target-actions">
+        <button class="button ghost solution-toggle" data-action="find-pair">${icon('Target')} Find pair</button>
+        ${canShowSlot ? `<button class="button ghost solution-toggle" data-action="slot-hint" aria-pressed="${slotHintShown}">${slotHintShown ? 'Hide slot' : 'Show slot'}</button>` : ''}
+      </div>`;
+    hydrate(guide);
     return;
   }
+  const targets = fullTargets();
+  live.setTargets(targets);
+  const key = targets.join(',');
+  if ((guide.dataset.targets ?? '') === key) return;
+  guide.dataset.targets = key;
+  guide.hidden = targets.length === 0;
   guide.innerHTML = targets.length ? `<div class="target-details"><span class="target-caption">${targets.length === 1 ? 'Target pair' : 'Target pairs'}</span>
     ${targets.map(slot => `<div class="target-row"><span class="pair-colors" aria-hidden="true">${pairColors(slot).map(color => `<i data-color="${color}"></i>`).join('')}</span><strong>${slots[slot]}</strong><span>${pairColors(slot).join(', ')}</span></div>`).join('')}
     <small><i class="marker-key"></i> Pieces <i class="marker-key destination"></i> Slot</small></div>
@@ -1079,6 +1091,7 @@ function select(item, exactStart) {
 }
 
 function startPractice(item, exactStart) {
+  pairHintShown = false;
   slotHintShown = false;
   const virtual = trainer === virtualTrainer;
   practiceGestures.reset();
@@ -1252,7 +1265,15 @@ const action = {
     try { localStorage.setItem(rotationTrackingKey, rotationTracking ? 'on' : 'off'); } catch { /* Storage can be disabled. */ }
     updateCubeOrientation();
   },
-  'find-pair': () => live.focusTargets(),
+  'find-pair': () => {
+    if (page === 'practice' && !live.targetSlots.length) {
+      pairHintShown = true;
+      if (practiceIsSolving()) trainer.solveLog.assisted = true;
+      renderTargetGuide();
+      $('[data-action="find-pair"]')?.focus({ preventScroll: true });
+    }
+    live.focusTargets();
+  },
   'slot-hint': () => {
     slotHintShown = !slotHintShown;
     if (slotHintShown && trainer.solveLog) trainer.solveLog.assisted = true;

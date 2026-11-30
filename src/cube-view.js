@@ -189,6 +189,7 @@ export class CubeView {
   frame = 0;
   orientationFrame = 0;
   targetSlots = [];
+  showDestination = true;
 
   constructor(canvas, { compact = false } = {}) {
     this.canvas = canvas;
@@ -243,23 +244,29 @@ export class CubeView {
     return this.compact || Boolean(this.arrow);
   }
 
-  setTargets(slots) {
-    if (slots.join(',') === this.targetSlots.join(',')) return;
+  setTargets(slots, { showDestination = true } = {}) {
+    if (slots.join(',') === this.targetSlots.join(',') && showDestination === this.showDestination) return;
     this.targetSlots = slots;
+    this.showDestination = showDestination;
     this.paint();
   }
 
   focusTargets() {
     if (!this.cube || !this.targetSlots.length) return;
     const { current, destinations } = targetPositions(this.cube, this.targetSlots);
+    const visibleDestinations = this.showDestination ? destinations : [];
     function score(camera) {
-      const visible = piece => [...piece].some(face => dot(axes[face][0], camera.toward) > 0.22);
-      return current.filter(visible).length * 5 + destinations.filter(visible).length;
+      const visibleFaces = piece => [...piece].filter(face => dot(axes[face][0], camera.toward) > 0.22).length;
+      const stickers = current.map(visibleFaces);
+      const piecesShown = stickers.filter(Boolean).length;
+      const destinationsShown = visibleDestinations.map(visibleFaces).filter(Boolean).length;
+      // Keep pieces in view first, then favor destinations and additional stickers.
+      return piecesShown * 100 + destinationsShown * 10 + stickers.reduce((total, count) => total + count, 0);
     }
     let best = score(this.camera());
     for (const { yaw } of previewViews) {
       for (const pitch of [0.48, -0.48]) {
-        const candidate = score(cameraAt(yaw, pitch));
+        const candidate = score(this.camera(yaw, pitch));
         if (candidate <= best) continue;
         this.yaw = yaw;
         this.pitch = pitch;
@@ -302,9 +309,9 @@ export class CubeView {
     this.frame = requestAnimationFrame(animate);
   }
 
-  camera() {
+  camera(yaw = this.yaw, pitch = this.pitch) {
     if (this.fixedView || this.animation?.guided) return guideCamera;
-    const camera = cameraAt(this.yaw, this.pitch);
+    const camera = cameraAt(yaw, pitch);
     if (!this.orientation) return camera;
     // Use the inverse of the cube's relative rotation to keep projecting in cube coordinates.
     const [x, y, z, w] = this.orientation;
@@ -353,7 +360,7 @@ export class CubeView {
     if (this.targetSlots.length) {
       const { current, destinations } = targetPositions(this.animation?.cube ?? this.cube, this.targetSlots);
       const keys = positions => new Set(positions.map(piece => pieceCoordinates(piece).join(',')));
-      markers = { pieces: keys(current), slots: keys(destinations) };
+      markers = { pieces: keys(current), slots: keys(this.showDestination ? destinations : []) };
     }
     drawCube(context, state, camera, project, { animation: this.animation, guideLayer, wideGuide, markers });
     if (arrowHidden) this.drawHiddenArrow(context, layer, camera, project, unit);

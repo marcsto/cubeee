@@ -106,6 +106,9 @@ h1 { font-size: clamp(38px, 4.1vw, 56px); line-height: 1.09; letter-spacing: -.0
 .target-caption { color: var(--accent); font-size: 9px; font-weight: 850; letter-spacing: .08em; text-transform: uppercase; }
 .target-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; }
 .target-row strong { color: var(--ink); }
+.practice-target .target-row { font-size: 12px; }
+.practice-target .target-row strong { min-width: 42px; }
+.target-actions { display: grid; justify-items: end; gap: 4px; }
 .target-details small { display: flex; align-items: center; gap: 5px; font-size: 10px; color: var(--muted); }
 .marker-key { width: 9px; height: 9px; border: 1.5px solid #fff; border-radius: 2px; }
 .marker-key.destination { margin-left: 5px; border-style: dashed; border-color: #fadc73; }
