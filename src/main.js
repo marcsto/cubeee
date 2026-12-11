@@ -11,6 +11,7 @@ import { caseThumbnail, CubeView } from './cube-view.js';
 import { BluetoothCube, normalizeAddress } from './bluetooth.js';
 import { FullSolve } from './full-solve.js';
 import { canonicalCube, frontColors, getGrip, gripMove } from './grip.js';
+import { caseStart as lastLayerCaseStart, lastLayerCases, lastLayerLooks, LastLayerPractice, mixedLastLayerStart, shuffled } from './last-layer.js';
 import { caseGroups, practiceDays, PracticeOrder } from './practice-order.js';
 import { PracticeGestures } from './practice-gestures.js';
 import { planPair } from './planner.js';
@@ -37,6 +38,16 @@ const caseListOffsets = new Map();
 const thumbnails = new Map();
 const historyDate = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 const missedPracticeTurn = 'A Bluetooth turn was missed. Restart the pair to record a complete attempt.';
+const missedLastLayerTurn = 'A Bluetooth turn was missed. Restart the attempt to record a complete time.';
+const lastLayerPractice = new LastLayerPractice();
+const lastLayerChoices = { oll: 'oll-edges', pll: 'pll-corners' };
+const lastLayerSession = { oll: 0, pll: 0, mixed: 0 };
+const lastLayerQueues = new Map();
+const lastLayerTitles = {
+  oll: ['2-Look OLL', 'Practice the yellow cross and corner orientation.'],
+  pll: ['2-Look PLL', 'Practice placing last-layer corners and edges.'],
+  mixed: ['Mixed Last Layer', 'Start with F2L solved and finish the cube.'],
+};
 const practiceGestures = new PracticeGestures();
 const faceNames = { U: 'top', R: 'right', F: 'front', D: 'bottom', L: 'left', B: 'back' };
 const stickerNames = { U: 'yellow', D: 'white', F: 'green', R: 'orange', L: 'red', B: 'blue' };
@@ -52,6 +63,7 @@ const order = new PracticeOrder(activity.preferences.order);
 let sessionCount = 0;
 let page;
 let mode;
+let lastLayerMode = 'oll';
 let virtualPracticeIssue = '';
 let filter = libraryGroups[0];
 let modifier = '';
@@ -79,14 +91,14 @@ let rotationTracking = true;
 try { rotationTracking = localStorage.getItem(rotationTrackingKey) !== 'off'; } catch { /* Storage can be disabled. */ }
 
 const physicalTrainer = new Trainer(transition => {
-  if (trainer === physicalTrainer) update(transition);
+  if (trainer === physicalTrainer && page !== 'last-layer') update(transition);
 }, recordPractice);
 const virtualTrainer = new Trainer(update, recordPractice);
 const virtualDrillTrainer = new Trainer(update);
 let virtualPairPractice = true;
 let practiceTrainer = physicalTrainer;
 let trainer = practiceTrainer;
-const usingVirtualCube = () => trainer !== physicalTrainer;
+const usingVirtualCube = () => page === 'last-layer' || trainer !== physicalTrainer;
 
 function recordPractice(result) {
   sessionCount++;
@@ -117,7 +129,7 @@ const full = new FullSolve(physicalTrainer, () => {
 
 const bluetooth = new BluetoothCube(connectGanCube, {
   change() {
-    if (renderConnection() && (page === 'practice' || page === 'full')) renderWork();
+    if (renderConnection() && (page === 'practice' || page === 'full' || page === 'last-layer')) renderWork();
   },
   sync(cube, force, turnsSkipped) {
     const stateChanged = cube.asString() !== physicalTrainer.cube.asString();
@@ -125,15 +137,19 @@ const bluetooth = new BluetoothCube(connectGanCube, {
     if (usingVirtualCube()) {
       physicalTrainer.sync(cube, force, true);
       if (!force && (turnsSkipped || stateChanged)) interruptVirtualPractice(missedPracticeTurn);
-      if (force && (trainer.phase === 'solving' || full.phase === 'drilling')) {
-        interruptVirtualPractice('The Bluetooth cube connected during this attempt. Restart the pair to use it for turns.');
+      if (force) {
+        if (page === 'last-layer' && lastLayerPractice.log?.first) {
+          interruptLastLayer('The Bluetooth cube connected during this attempt. Restart to use it for turns.');
+        } else if (trainer.phase === 'solving' || full.phase === 'drilling') {
+          interruptVirtualPractice('The Bluetooth cube connected during this attempt. Restart the pair to use it for turns.');
+        }
       }
       return;
     }
     if (mode === 'full' && (force || stateChanged)) {
       full.interrupt('The cube state changed. Start a new attempt to record accurate splits.');
     }
-    trainer.sync(cube, force, mode === 'full');
+    trainer.sync(cube, force, mode !== 'practice');
   },
   disconnect: resetAfterDisconnect,
   missedTurn() {
@@ -143,9 +159,9 @@ const bluetooth = new BluetoothCube(connectGanCube, {
   turn(move, local = performance.now(), device) {
     if (usingVirtualCube()) {
       physicalTrainer.turn(move, local, device);
-      if (handlePracticeGesture(move, local, device)) return;
+      if (page !== 'last-layer' && handlePracticeGesture(move, local, device)) return;
     }
-    trainer.turn(move, local, device);
+    turnActiveCube(move, local, device);
   },
   orientation: updateCubeOrientation,
   error: showNotice,
@@ -159,13 +175,15 @@ const bluetooth = new BluetoothCube(connectGanCube, {
 function resetAfterDisconnect() {
   if (dialog.open && ($('#device-name') || $('[data-action="confirm-calibration"]'))) dialog.close();
   practiceGestures.reset();
-  if (mode === 'full') {
+  if (page === 'last-layer') {
+    interruptLastLayer('The Bluetooth cube disconnected. Restart to use the on-screen controls.');
+  } else if (mode === 'full') {
     full.interrupt('The cube disconnected. Reconnect or start a new attempt in virtual mode.');
     setFullTrainer(physicalTrainer);
     update();
   } else if (trainer === virtualTrainer) {
     interruptVirtualPractice('The Bluetooth cube disconnected. Reconnect or restart with the on-screen controls.');
-  } else startPractice(trainer.item);
+  } else if (mode === 'practice') startPractice(trainer.item);
 }
 
 window.addEventListener('pagehide', () => {
@@ -184,6 +202,10 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function interruptVirtualPractice(message) {
+  if (page === 'last-layer') {
+    interruptLastLayer(missedLastLayerTurn);
+    return;
+  }
   if (mode === 'full') {
     if (!drillIsSolving()) return;
     full.interrupt(message);
@@ -350,9 +372,10 @@ function renderTargetGuide() {
 }
 
 function renderSessionCount() {
+  const lastLayerCount = lastLayerSession[lastLayerMode];
   $('#session-count').textContent = page === 'full'
     ? `${full.completed} ${full.completed === 1 ? 'solve' : 'solves'}`
-    : `${sessionCount} ${sessionCount === 1 ? 'rep' : 'reps'}`;
+    : repCount(page === 'last-layer' ? lastLayerCount : sessionCount);
 }
 
 function go(destination, practiceItem) {
@@ -360,6 +383,7 @@ function go(destination, practiceItem) {
   page = destination;
   const [title, description] = {
     practice: ['F2L Practice', 'Train recognition and execution, one pair at a time.'],
+    'last-layer': lastLayerTitles[lastLayerMode],
     full: ['Cross + F2L', 'Solve the first two layers on your own and review each split.'],
     library: ['Case Library', 'Explore standard F2L cases and pairs trapped in the wrong slot.'],
     history: ['Training History', 'Review your practice, pair retries, and Cross + F2L solves.'],
@@ -368,21 +392,34 @@ function go(destination, practiceItem) {
   $('#page-title').textContent = title;
   $('#page-description').textContent = description;
   document.querySelectorAll('.nav-item').forEach(button => {
-    if (button.dataset.view === destination) button.setAttribute('aria-current', 'page');
+    if (button.dataset.view === (page === 'last-layer' ? 'practice' : destination)) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   });
-  $('#recent-panel').hidden = page === 'history' || page === 'full';
+  $('.practice-tabs').hidden = page !== 'practice' && page !== 'last-layer';
+  document.querySelectorAll('[data-practice-tab]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.practiceTab === (page === 'last-layer' ? lastLayerMode : 'f2l')));
+  });
+  $('#recent-panel').hidden = !['practice', 'library'].includes(page);
   if (destination === 'full' && mode !== 'full') {
     clearPreview();
     mode = 'full';
     setFullTrainer(physicalTrainer);
-  } else if (destination === 'practice' && mode === 'full') {
+  } else if (destination === 'practice' && mode !== 'practice') {
     clearPreview();
     clearFullHint();
     mode = 'practice';
     full.interrupt();
     trainer = practiceTrainer;
     startPractice(practiceItem ?? (order.group && !order.history.length ? order.next() : practiceTrainer.item));
+  } else if (destination === 'last-layer') {
+    clearPreview();
+    clearFullHint();
+    mode = 'last-layer';
+    full.interrupt();
+    setFullTrainer(physicalTrainer);
+    startLastLayer();
+  } else if (mode === 'last-layer') {
+    live.show(trainer.cube, null);
   }
   renderConnection();
   renderSessionCount();
@@ -459,10 +496,13 @@ function renderWork() {
   demo = undefined;
   renderedPracticeStart = page === 'practice' ? trainer.caseStart : undefined;
   renderedFullLog = page === 'full' ? full.log : undefined;
-  work.closest('.page').classList.toggle('pair-practice', page === 'practice' || (page === 'full' && full.phase.includes('drill')));
-  work.innerHTML = { practice: practiceMarkup, full: fullMarkup, library: libraryMarkup, history: historyMarkup }[page]();
+  const container = work.closest('.page');
+  container.classList.toggle('pair-practice', page === 'practice' || (page === 'full' && full.phase.includes('drill')));
+  container.classList.toggle('last-layer-practice', page === 'last-layer');
+  work.innerHTML = { practice: practiceMarkup, 'last-layer': lastLayerMarkup, full: fullMarkup, library: libraryMarkup, history: historyMarkup }[page]();
   hydrate(work);
   updateSolutionProgress();
+  if (page === 'last-layer') updateLastLayerHint();
   if (gripOptionsOpen) work.querySelector('.grip-more')?.setAttribute('open', '');
   const list = work.querySelector('.case-list');
   if (list) list.scrollTop = caseListOffsets.get(list.dataset.group) ?? 0;
@@ -510,6 +550,131 @@ function practiceMarkup() {
   ${solving || result ? '' : `<div class="stepper" aria-label="Practice progress">${stages.map((name, index) => `<div class="step ${index === stage ? 'active' : index < stage ? 'done' : ''}" ${index === stage ? 'aria-current="step"' : ''}><i>${index < stage ? icon('Check') : index + 1}</i>${name}</div>`).join('')}</div>`}
   ${phase === 'results' ? reviewMarkup() : solving ? timedPairMarkup() : virtualPractice ? interruptedPracticeMarkup() : setupMarkup()}
   ${pairMetricsMarkup(trainer.turns.length, result)}`;
+}
+
+function lastLayerMarkup() {
+  const attempt = lastLayerPractice;
+  const mixed = lastLayerMode === 'mixed';
+  const { complete, hint, interruption, item, log, look, steps } = attempt;
+  const pendingSync = bluetooth.awaitingState;
+  const choice = lastLayerChoices[lastLayerMode];
+  const measured = attempt.timing();
+  const liveTiming = !complete && !interruption;
+  const nextLabel = mixed ? 'New scramble' : 'Next case';
+  return `
+    ${mixed ? `<ol class="last-layer-progress" aria-label="Last-layer steps">${attempt.looks.filter(stage => stage.id !== 'align' || look === stage || steps.some(step => step.look === stage && !step.skipped)).map(stage => {
+      const step = steps.find(entry => entry.look === stage);
+      return `<li class="${stage === look ? 'active' : step ? 'done' : ''}" ${stage === look ? 'aria-current="step"' : ''}>
+        <span>${stage.label}</span>${step ? `<small>${step.skipped ? 'Skipped' : `${time(step.total)} s`}</small>` : ''}
+      </li>`;
+    }).join('')}</ol>` : `<div class="practice-controls last-layer-controls">
+      <label for="last-layer-case">Case</label><div class="select-wrap"><select id="last-layer-case">
+        ${lastLayerLooks.filter(stage => stage.phase === lastLayerMode).map(stage => `<optgroup label="${stage.label}">
+          <option value="${stage.id}" ${choice === stage.id ? 'selected' : ''}>Shuffle · ${stage.label}</option>
+          ${lastLayerCases.filter(candidate => candidate.look === stage).map(candidate => `<option value="${candidate.id}" ${choice === candidate.id ? 'selected' : ''}>${candidate.name}</option>`).join('')}
+        </optgroup>`).join('')}
+      </select>${icon('ChevronDown')}</div>
+    </div>`}
+    <div class="phase-card last-layer-card">
+      <div class="section-line">
+        <h2 aria-live="polite">${interruption ? 'Attempt interrupted' : complete ? mixed ? 'Cube solved' : 'Look complete' : look.title}</h2>
+        ${complete ? `<span class="live-badge connected">${icon('Check')} Complete</span>` : ''}
+      </div>
+      ${interruption ? `<p class="phase-copy" role="status">${pendingSync ? 'Sync your Bluetooth cube before restarting.' : interruption}</p>` : ''}
+      ${!mixed && choice === item.id ? `<p class="phase-copy">${item.name}</p>` : ''}
+      ${complete || interruption ? '' : `<p class="phase-copy">${bluetooth.status === 'connected' ? 'Turn your GAN to solve the case on screen.' : 'Use the face buttons or keyboard to turn the cube.'}</p>`}
+      <div class="actions last-layer-actions">
+        ${pendingSync ? `<button class="button" data-action="resync">${icon('RefreshCw')} Sync state</button>` : `<button class="button ${complete ? '' : 'secondary'}" id="last-layer-retry" data-action="last-layer-retry">${icon('RotateCcw')} ${complete ? 'Try again' : 'Restart'}</button>`}
+        <button class="button secondary" id="last-layer-next" data-action="last-layer-next" ${pendingSync ? 'disabled' : ''}>${nextLabel} ${icon('ChevronRight')}</button>
+        ${liveTiming ? `<button class="button ghost" id="last-layer-hint" data-action="last-layer-hint" aria-expanded="${Boolean(hint)}" aria-controls="last-layer-algorithm">${hint ? 'Hide algorithm' : 'Show algorithm'}</button>` : ''}
+      </div>
+      <div class="last-layer-algorithm" id="last-layer-algorithm" ${hint && liveTiming ? '' : 'hidden'}>
+        ${hint && liveTiming ? `<strong>${hint.name}</strong><code>${hint.moves.map(move => `<span>${showMove(move)}</span>`).join(' ')}</code>` : ''}
+      </div>
+      ${complete ? `<p class="your-turns">Your turns <code>${notation(log.moves)}</code></p>` : ''}
+    </div>
+    <div class="metrics" ${liveTiming ? 'data-last-layer-metrics' : ''}>
+      ${[['Recognition', time(measured.think), 's'], ['Execution', time(measured.execution), 's'], ['Moves', log.moves.length, '']].map(([label, value, unit]) => `
+        <div class="metric"><span class="metric-label">${label}</span><div class="metric-value"><b>${value}</b>${unit ? `<span>${unit}</span>` : ''}</div></div>
+      `).join('')}
+    </div>`;
+}
+
+function startLastLayer({ retry = false, next = false, render = false } = {}) {
+  const attempt = lastLayerPractice;
+  let item;
+  let start;
+  if (retry) {
+    item = attempt.item;
+    start = attempt.log.start;
+  } else if (lastLayerMode === 'mixed') start = mixedLastLayerStart();
+  else {
+    const choice = lastLayerChoices[lastLayerMode];
+    const cases = lastLayerCases.filter(candidate => candidate.look.phase === lastLayerMode);
+    const selected = cases.find(candidate => candidate.id === choice);
+    if (selected) {
+      item = next ? cases[(cases.indexOf(selected) + 1) % cases.length] : selected;
+      lastLayerChoices[lastLayerMode] = item.id;
+    } else {
+      let queue = lastLayerQueues.get(choice);
+      if (!queue?.length) {
+        queue = shuffled(cases.filter(candidate => candidate.look.id === choice));
+        if (queue[0] === attempt.item) queue.push(queue.shift());
+        lastLayerQueues.set(choice, queue);
+      }
+      item = queue.shift();
+    }
+    start = lastLayerCaseStart(item, !selected);
+  }
+  attempt.start(start, item);
+  if (bluetooth.awaitingState) attempt.interruption = missedLastLayerTurn;
+  live.show(attempt.cube, null);
+  if (render) renderWork();
+}
+
+function interruptLastLayer(message) {
+  if (lastLayerPractice.complete || lastLayerPractice.interruption) return;
+  lastLayerPractice.interruption = message;
+  renderWork();
+}
+
+function turnActiveCube(move, local = performance.now(), device) {
+  if (page !== 'last-layer') {
+    trainer.turn(move, local, device);
+    return;
+  }
+  const attempt = lastLayerPractice;
+  const look = attempt.look;
+  const transition = attempt.turn(move, local, device);
+  if (!transition) return;
+  live.show(attempt.cube, null, transition);
+  if (attempt.complete) {
+    lastLayerSession[lastLayerMode]++;
+    renderSessionCount();
+  }
+  if (look !== attempt.look) renderWork();
+  else {
+    $('[data-last-layer-metrics] .metric:last-child b').textContent = attempt.log.moves.length;
+    updateLastLayerHint();
+  }
+}
+
+function updateLastLayerHint() {
+  if (!lastLayerPractice.hint) return;
+  const turns = recordedFaceTurns(lastLayerPractice.stepTurns);
+  const matched = matchedSolutionMoves(lastLayerPractice.hint.moves, turns);
+  work.querySelectorAll('#last-layer-algorithm code span').forEach((token, index) => {
+    token.classList.toggle('matched', index < matched);
+  });
+}
+
+function tickLastLayer() {
+  const metrics = $('[data-last-layer-metrics]');
+  if (!metrics) return;
+  const { think, execution } = lastLayerPractice.timing(performance.now());
+  const [recognitionTime, executionTime] = metrics.querySelectorAll('.metric-value b');
+  recognitionTime.textContent = time(think);
+  executionTime.textContent = time(execution);
 }
 
 function pairMetricsMarkup(moves, result) {
@@ -962,6 +1127,7 @@ function activityChanged({ attempts, preferences, account }) {
     if (mode === 'full') setFullTrainer(physicalTrainer);
     if (mode === 'practice' && trainer.phase === 'results') startPractice(trainer.item);
     sessionCount = 0;
+    for (const mode of Object.keys(lastLayerSession)) lastLayerSession[mode] = 0;
     full.completed = 0;
     if ($('#account-email') && dialog.open) dialog.close();
     renderSessionCount();
@@ -1295,6 +1461,13 @@ const action = {
   next: nextPracticeCase,
   previous: () => select(order.previous(trainer.item)),
   retry: retryPracticeCase,
+  'last-layer-retry': () => startLastLayer({ retry: true, render: true }),
+  'last-layer-next': () => startLastLayer({ next: true, render: true }),
+  'last-layer-hint': () => {
+    if (lastLayerPractice.hint) lastLayerPractice.hint = undefined;
+    else lastLayerPractice.reveal();
+    renderWork();
+  },
   'virtual-practice': () => {
     const item = trainer.item;
     trainer.free();
@@ -1383,12 +1556,18 @@ const action = {
 document.addEventListener('click', event => {
   const button = event.target.closest('button');
   if (!button) return;
-  const { view, turn, modifier: nextModifier, action: command, filter: nextFilter, case: caseId, solution, step, fullSolution, report, historyView: nextHistoryView, reviewCase, grip } = button.dataset;
+  const { view, practiceTab, turn, modifier: nextModifier, action: command, filter: nextFilter, case: caseId, solution, step, fullSolution, report, historyView: nextHistoryView, reviewCase, grip } = button.dataset;
   if (view) {
     stopPreview();
     go(view);
+  } else if (practiceTab) {
+    if (practiceTab === 'f2l') go('practice');
+    else if (page !== 'last-layer' || lastLayerMode !== practiceTab) {
+      lastLayerMode = practiceTab;
+      go('last-layer');
+    }
   } else if (turn && bluetooth.status !== 'connected') {
-    trainer.turn(turn + modifier);
+    turnActiveCube(turn + modifier);
     setModifier('');
   } else if (nextModifier) {
     const flag = nextModifier === 'prime' ? "'" : '2';
@@ -1418,6 +1597,11 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('change', event => {
+  if (event.target.id === 'last-layer-case') {
+    lastLayerChoices[lastLayerMode] = event.target.value;
+    startLastLayer({ render: true });
+    return;
+  }
   if (event.target.id === 'grip-top') {
     const top = event.target.value;
     const allowed = frontColors(top);
@@ -1457,7 +1641,7 @@ document.addEventListener('keydown', event => {
   const key = event.key.toUpperCase();
   if (/^[URFDLB]$/.test(key)) {
     event.preventDefault();
-    trainer.turn(key + (event.altKey ? '2' : event.shiftKey ? "'" : modifier));
+    turnActiveCube(key + (event.altKey ? '2' : event.shiftKey ? "'" : modifier));
     setModifier('');
   } else if (event.key === 'Enter' && (page === 'practice' || page === 'full') && event.target.tagName !== 'BUTTON') {
     action.apply();
@@ -1486,6 +1670,10 @@ dialog.addEventListener('close', () => {
 });
 
 function tick() {
+  if (page === 'last-layer') {
+    tickLastLayer();
+    return;
+  }
   const fullTimer = $('[data-full-timer]');
   if (fullTimer && full.log) {
     const start = full.log.first ?? full.log.readyAt;
