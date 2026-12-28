@@ -24,6 +24,8 @@ OLL follows [J Perm’s 2-look OLL tutorial](https://youtu.be/GhmYBgLoQQg). In s
 
 In **Mixed Last Layer**, start with the first two layers solved and finish the cube. cubeee skips looks that are already done and prompts for a final U turn when needed. The timer records recognition and execution for each look. Choose **Try again** to repeat the same position or **New scramble** to get another.
 
+After completing **2-Look OLL**, **2-Look PLL**, or **Mixed Last Layer**, turn the top layer counterclockwise (U′) to retry the same position or clockwise (U) for the next case or a new scramble. These shortcuts also work with the on-screen controls and keyboard.
+
 After pairing, turn the white face to wake your cube. Click **Reconnect Cube** or press **Space** to connect directly while the tab stays open. Browsers with `getDevices()` can restore that shortcut after a reload. If the browser also supports `watchAdvertisements()`, cubeee reconnects automatically when the cube advertises while the tab is visible. Other browsers need the picker again after a reload. Use **Choose cube…** to select a different cube or renew permission.
 
 When you reload a connected tab, cubeee tries to resume that cube as soon as the browser returns its saved permission. If Chrome on Android asks you to select the cube after each reload, enable **Use the new permissions backend for Web Bluetooth** at `chrome://flags/#enable-web-bluetooth-new-permissions-backend`, relaunch Chrome, and select the cube once more.

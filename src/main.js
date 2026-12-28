@@ -554,6 +554,10 @@ function practiceMarkup() {
   ${pairMetricsMarkup(trainer.turns.length, result)}`;
 }
 
+function topTurnHint(mixed = false) {
+  return `<p class="phase-copy">Turn the top layer counterclockwise (U′) to retry or clockwise (U) for ${mixed ? 'a new scramble' : 'the next case'}.</p>`;
+}
+
 function lastLayerAlgorithm({ name, moves, notation: algorithm = moves, shorthand }) {
   const showControls = algorithm.some((move, i) => move !== moves[i]);
   return `<div class="last-layer-algorithm" id="last-layer-algorithm">
@@ -593,6 +597,7 @@ function lastLayerMarkup() {
       </div>
       ${interruption ? `<p class="phase-copy" role="status">${pendingSync ? 'Sync your Bluetooth cube before restarting.' : interruption}</p>` : ''}
       ${hint ? lastLayerAlgorithm(hint) : ''}
+      ${complete && !pendingSync ? topTurnHint(mixed) : ''}
       ${complete || interruption ? '' : `<p class="phase-copy">${bluetooth.status === 'connected' ? 'Turn your GAN to solve the case on screen.' : 'Use the face buttons or keyboard to turn the cube.'}</p>`}
       <div class="actions last-layer-actions">
         ${pendingSync ? `<button class="button" data-action="resync">${icon('RefreshCw')} Sync state</button>` : `<button class="button ${complete ? '' : 'secondary'}" id="last-layer-retry" data-action="last-layer-retry">${icon('RotateCcw')} ${complete ? 'Try again' : 'Restart'}</button>`}
@@ -608,6 +613,7 @@ function lastLayerMarkup() {
 }
 
 function startLastLayer({ retry = false, next = false, render = false } = {}) {
+  practiceGestures.reset();
   const attempt = lastLayerPractice;
   let item;
   let start;
@@ -651,6 +657,12 @@ function turnActiveCube(move, local = performance.now(), device) {
     return;
   }
   const attempt = lastLayerPractice;
+  if (move[0] === 'U' && practiceGestures.handle({ move, local, device }, {
+    ready: bluetooth.status === 'connected' && !attempt.log.first,
+    complete: attempt.complete && !bluetooth.awaitingState,
+    retry: action['last-layer-retry'],
+    next: action['last-layer-next'],
+  })) return;
   const look = attempt.look;
   const transition = attempt.turn(move, local, device);
   if (!transition) return;
@@ -752,8 +764,7 @@ function timedPairMarkup() {
 }
 
 function reviewMarkup() {
-  const gestureHint = trainer === virtualTrainer && bluetooth.status === 'connected'
-    ? '<p class="phase-copy">Turn the top layer counterclockwise (U′) to retry or clockwise (U) for the next case.</p>' : '';
+  const gestureHint = trainer === virtualTrainer && bluetooth.status === 'connected' ? topTurnHint() : '';
   return `<div class="phase-card" data-practice-result><div class="section-line"><h3>Pair solved</h3><span class="live-badge connected">${icon('Check')} Complete</span></div>
     ${gestureHint}
     <p class="your-turns">Your turns <code>${notation(trainer.result.sequence)}</code></p>
