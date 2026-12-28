@@ -1,5 +1,6 @@
-import { Cube, f2lSolved, invert, played, solved } from './cube.js';
+import { Cube, f2lSolved, invert, played, simplify, solved } from './cube.js';
 import { getGrip, gripMove } from './grip.js';
+import { solutionFaceTurns } from './solution-progress.js';
 import { elapsedBetween, RecordedTurns } from './solve-session.js';
 
 const topPieces = [0, 1, 2, 3];
@@ -19,26 +20,30 @@ export const lastLayerLooks = [
 
 const grips = ['UF', 'UR', 'UB', 'UL'].map(getGrip);
 const makeCase = (id, name, lookIndex, algorithm) => {
-  const moves = algorithm.split(' ');
+  const look = lastLayerLooks[lookIndex];
+  const expanded = algorithm.replace(/\(([^)]+)\)(\d+)/g, (_, group, count) => Array(Number(count)).fill(group).join(' '));
+  const notation = expanded.split(' ');
+  const moves = solutionFaceTurns(notation).filter(Boolean);
   return {
-    id, name, look: lastLayerLooks[lookIndex], moves,
+    id, name, look, moves, notation, shorthand: expanded === algorithm ? undefined : algorithm,
     start: played(solved, invert(moves)),
-    variants: grips.map(grip => moves.map(move => gripMove(move, grip))),
+    // Align OLL with U turns so the tutorial sequence always uses the same grip.
+    variants: look.phase === 'oll' ? [moves] : grips.map(grip => moves.map(move => gripMove(move, grip))),
   };
 };
 
-// Use outer face turns so every hint can be entered with a GAN or the on-screen controls.
+// OLL follows J Perm's 2-look tutorial: https://youtu.be/GhmYBgLoQQg
 export const lastLayerCases = [
   makeCase('line', 'Line', 0, "F R U R' U' F'"),
-  makeCase('elbow', 'L-shape', 0, "F U R U' R' F'"),
-  makeCase('dot', 'Dot', 0, "F R U R' U' F' U2 F U R U' R' F'"),
+  makeCase('elbow', 'L-shape', 0, "f R U R' U' f'"),
+  makeCase('dot', 'Dot', 0, "F R U R' U' F' f R U R' U' f'"),
   makeCase('sune', 'Sune', 1, "R U R' U R U2 R'"),
-  makeCase('antisune', 'Antisune', 1, "R U2 R' U' R U' R'"),
-  makeCase('oll-h', 'H', 1, "R U R' U R U' R' U R U2 R'"),
+  makeCase('antisune', 'Antisune', 1, "L' U' L U' L' U2 L"),
+  makeCase('oll-h', 'H', 1, "F (R U R' U')3 F'"),
   makeCase('pi', 'Pi', 1, "R U2 R2 U' R2 U' R2 U2 R"),
   makeCase('oll-u', 'U (Headlights)', 1, "R2 D R' U2 R D' R' U2 R'"),
-  makeCase('oll-t', 'T (Chameleon)', 1, "L F R' F' L' F R F'"),
-  makeCase('oll-l', 'L (Bowtie)', 1, "F R' F' L F R F' L'"),
+  makeCase('oll-t', 'T (Chameleon)', 1, "x L U R' U' L' U R U'"),
+  makeCase('oll-l', 'L (Bowtie)', 1, "x R' U R D' R' U' R D"),
   makeCase('t-perm', 'Adjacent swap (T perm)', 2, "R U R' U' R' F R2 U' R' U' R U R' F'"),
   makeCase('y-perm', 'Diagonal swap (Y perm)', 2, "F R U' R' U' R U R' F' R U R' U' R' F R F'"),
   makeCase('ua', 'Ua perm', 3, "R U' R U R U R U' R' U' R2"),
@@ -96,8 +101,19 @@ export function lastLayerHint(look, start, item) {
       for (const moves of candidate.variants) {
         const end = played(aligned, moves);
         if (!reached(look, end)) continue;
-        const finish = look.id === 'pll-edges' ? topAdjustment(end) : [];
-        return { name: candidate.name, moves: [...setup, ...moves, ...finish] };
+        if (look.phase === 'oll') {
+          return {
+            name: candidate.name, moves: [...setup, ...moves], notation: [...setup, ...candidate.notation],
+            shorthand: candidate.shorthand && [...setup, candidate.shorthand].join(' '),
+          };
+        }
+        const solution = [...setup, ...moves];
+        if (look.id === 'pll-edges') {
+          // A standalone drill includes alignment. Mixed practice shows it as the next step.
+          if (item) return { name: candidate.name, moves: simplify([...solution, ...topAdjustment(end)]) };
+          if (solution.at(-1).startsWith('U')) solution.pop();
+        }
+        return { name: candidate.name, moves: solution };
       }
     }
   }
@@ -110,6 +126,7 @@ export class LastLayerPractice {
     this.log = new RecordedTurns(cube, { local });
     this.looks = item ? [item.look] : lastLayerLooks;
     this.steps = [];
+    this.hint = undefined;
     this.interruption = '';
     this.index = 0;
     this.advance({ local });
@@ -118,7 +135,6 @@ export class LastLayerPractice {
   get look() { return this.looks[this.index]; }
   get goal() { return this.item?.look.id === 'pll-edges' ? lastLayerLooks.at(-1) : this.look; }
   get complete() { return !this.look; }
-  get stepTurns() { return this.log.turns.slice(this.stepStart); }
 
   timing(now) {
     const current = this.log.timing(this.stepStart);
@@ -142,12 +158,11 @@ export class LastLayerPractice {
     }
     this.stepAt = mark;
     this.stepStart = this.log.turns.length;
-    this.stepCube = this.cube.clone();
-    this.hint = undefined;
-  }
-
-  reveal() {
-    this.hint = lastLayerHint(this.look, this.stepCube, this.item);
+    // Keep the final solution visible for comparison with the recorded turns.
+    if (this.look) {
+      this.hint = lastLayerHint(this.look, this.cube, this.item);
+      this.hint.turnOffset = this.stepStart;
+    }
   }
 
   turn(move, local, device) {

@@ -28,7 +28,7 @@ const hydrate = (root = document) => root.querySelectorAll('[data-icon]:empty').
   if (shape) node.append(createElement(shape, { 'aria-hidden': true }));
 });
 const number = id => String(id).padStart(2, '0');
-const showMove = move => move.replace("'", '′');
+const showMove = move => move.replaceAll("'", '′');
 const notation = moves => moves.map(showMove).join(' ');
 const time = ms => (ms / 1000).toFixed(2);
 const caseCount = count => `${count} ${count === 1 ? 'case' : 'cases'}`;
@@ -73,7 +73,6 @@ let demoGrip;
 let preview = null;
 let previewTimer;
 let gripOverride;
-let showPairSolutions = true;
 let pairHintShown = false;
 let slotHintShown = false;
 let renderedPracticeStart;
@@ -248,7 +247,7 @@ function fullIsSolving() {
 
 function solutionsAreOpen() {
   if (page === 'full' && fullIsSolving()) return Boolean(fullHint);
-  return showPairSolutions && ((page === 'practice' && practiceIsSolving()) || (page === 'full' && drillIsSolving()));
+  return (page === 'practice' && practiceIsSolving()) || (page === 'full' && drillIsSolving());
 }
 
 function updateSolutionProgress() {
@@ -256,6 +255,10 @@ function updateSolutionProgress() {
   if (!rows.length) return;
   let log, offset = 0;
   if (page === 'practice') log = trainer.solveLog;
+  else if (page === 'last-layer') {
+    log = lastLayerPractice.log;
+    offset = lastLayerPractice.hint.turnOffset;
+  }
   else if (page === 'full' && full.phase.includes('drill')) log = full.log;
   else if (page === 'full' && fullHint && fullIsSolving()) {
     log = fullHint.log;
@@ -502,7 +505,6 @@ function renderWork() {
   work.innerHTML = { practice: practiceMarkup, 'last-layer': lastLayerMarkup, full: fullMarkup, library: libraryMarkup, history: historyMarkup }[page]();
   hydrate(work);
   updateSolutionProgress();
-  if (page === 'last-layer') updateLastLayerHint();
   if (gripOptionsOpen) work.querySelector('.grip-more')?.setAttribute('open', '');
   const list = work.querySelector('.case-list');
   if (list) list.scrollTop = caseListOffsets.get(list.dataset.group) ?? 0;
@@ -552,10 +554,19 @@ function practiceMarkup() {
   ${pairMetricsMarkup(trainer.turns.length, result)}`;
 }
 
+function lastLayerAlgorithm({ name, moves, notation: algorithm = moves, shorthand }) {
+  const showControls = algorithm.some((move, i) => move !== moves[i]);
+  return `<div class="last-layer-algorithm" id="last-layer-algorithm">
+    <strong>${name}${shorthand ? ` · <span>${showMove(shorthand)}</span>` : ''}</strong>
+    ${solutionNotation(algorithm)}
+    ${showControls ? `<small>Same moves with face buttons or keys</small>${solutionNotation(moves)}` : ''}
+  </div>`;
+}
+
 function lastLayerMarkup() {
   const attempt = lastLayerPractice;
   const mixed = lastLayerMode === 'mixed';
-  const { complete, hint, interruption, item, log, look, steps } = attempt;
+  const { complete, hint, interruption, log, look, steps } = attempt;
   const pendingSync = bluetooth.awaitingState;
   const choice = lastLayerChoices[lastLayerMode];
   const measured = attempt.timing();
@@ -581,15 +592,11 @@ function lastLayerMarkup() {
         ${complete ? `<span class="live-badge connected">${icon('Check')} Complete</span>` : ''}
       </div>
       ${interruption ? `<p class="phase-copy" role="status">${pendingSync ? 'Sync your Bluetooth cube before restarting.' : interruption}</p>` : ''}
-      ${!mixed && choice === item.id ? `<p class="phase-copy">${item.name}</p>` : ''}
+      ${hint ? lastLayerAlgorithm(hint) : ''}
       ${complete || interruption ? '' : `<p class="phase-copy">${bluetooth.status === 'connected' ? 'Turn your GAN to solve the case on screen.' : 'Use the face buttons or keyboard to turn the cube.'}</p>`}
       <div class="actions last-layer-actions">
         ${pendingSync ? `<button class="button" data-action="resync">${icon('RefreshCw')} Sync state</button>` : `<button class="button ${complete ? '' : 'secondary'}" id="last-layer-retry" data-action="last-layer-retry">${icon('RotateCcw')} ${complete ? 'Try again' : 'Restart'}</button>`}
         <button class="button secondary" id="last-layer-next" data-action="last-layer-next" ${pendingSync ? 'disabled' : ''}>${nextLabel} ${icon('ChevronRight')}</button>
-        ${liveTiming ? `<button class="button ghost" id="last-layer-hint" data-action="last-layer-hint" aria-expanded="${Boolean(hint)}" aria-controls="last-layer-algorithm">${hint ? 'Hide algorithm' : 'Show algorithm'}</button>` : ''}
-      </div>
-      <div class="last-layer-algorithm" id="last-layer-algorithm" ${hint && liveTiming ? '' : 'hidden'}>
-        ${hint && liveTiming ? `<strong>${hint.name}</strong><code>${hint.moves.map(move => `<span>${showMove(move)}</span>`).join(' ')}</code>` : ''}
       </div>
       ${complete ? `<p class="your-turns">Your turns <code>${notation(log.moves)}</code></p>` : ''}
     </div>
@@ -655,17 +662,8 @@ function turnActiveCube(move, local = performance.now(), device) {
   if (look !== attempt.look) renderWork();
   else {
     $('[data-last-layer-metrics] .metric:last-child b').textContent = attempt.log.moves.length;
-    updateLastLayerHint();
+    updateSolutionProgress();
   }
-}
-
-function updateLastLayerHint() {
-  if (!lastLayerPractice.hint) return;
-  const turns = recordedFaceTurns(lastLayerPractice.stepTurns);
-  const matched = matchedSolutionMoves(lastLayerPractice.hint.moves, turns);
-  work.querySelectorAll('#last-layer-algorithm code span').forEach((token, index) => {
-    token.classList.toggle('matched', index < matched);
-  });
 }
 
 function tickLastLayer() {
@@ -747,8 +745,7 @@ function timedPairMarkup() {
   return `<div class="phase-card" data-timed-pair="${log.first ? 'solving' : 'ready'}">
     <div class="section-line"><h3>${title}</h3><div class="ready-block"><small>${timerLabel}</small><strong data-timer>0.00 s</strong></div></div>
     <p class="phase-copy">${description}</p>
-    ${solutionsAreOpen() ? '' : preferredGripMarkup(context)}
-    <div class="actions pair-actions"><button class="button secondary" data-action="${restart}">${icon('RotateCcw')} Restart</button>${navigation}${solutionToggleMarkup()}</div>
+    <div class="actions pair-actions"><button class="button secondary" data-action="${restart}">${icon('RotateCcw')} Restart</button>${navigation}</div>
     ${turnLogMarkup(log)}
     ${duringSolveSolutions(drill ? () => fullSolutionsMarkup(context) : practiceSolutionsMarkup)}
   </div>`;
@@ -797,19 +794,13 @@ function cubeSkillsCredit() {
   return `<p class="algorithm-credit"><a href="${cubeSkillsGuide}" target="_blank" rel="noopener">CubeSkills F2L guide</a> · Opening U turns are aligned to the case.</p>`;
 }
 
-function solutionNotation(moves, grip) {
+function solutionNotation(moves, grip = getGrip('UF')) {
   const tokens = moves.map(move => `<span>${showMove(gripMove(move, grip))}</span>`);
   return `<code data-face-turns="${solutionFaceTurns(moves).join(',')}">${tokens.join(' ')}</code>`;
 }
 
 function holdLabel(grip) {
   return `${grip.top === 'U' ? 'White down' : `${colorLabel(grip.top)} up`} · ${colorLabel(grip.front)} front`;
-}
-
-function preferredGripMarkup(context) {
-  const { grip } = preferredSolution(context);
-  if (grip.id === 'UF') return '';
-  return `<p class="preferred-grip">Preferred grip <strong>${holdLabel(grip)}</strong></p>`;
 }
 
 function gripMarkup(grip) {
@@ -1463,11 +1454,6 @@ const action = {
   retry: retryPracticeCase,
   'last-layer-retry': () => startLastLayer({ retry: true, render: true }),
   'last-layer-next': () => startLastLayer({ next: true, render: true }),
-  'last-layer-hint': () => {
-    if (lastLayerPractice.hint) lastLayerPractice.hint = undefined;
-    else lastLayerPractice.reveal();
-    renderWork();
-  },
   'virtual-practice': () => {
     const item = trainer.item;
     trainer.free();
@@ -1478,17 +1464,8 @@ const action = {
   },
   'replay-attempt': replayAttempt,
   'show-solutions': () => {
-    if (page === 'full' && fullIsSolving()) {
-      if (!solutionsAreOpen()) {
-        showFullHint();
-        return;
-      }
-      clearFullHint();
-      renderWork();
-      return;
-    }
-    showPairSolutions = !showPairSolutions;
-    if (!showPairSolutions) clearPreview();
+    if (!solutionsAreOpen()) return showFullHint();
+    clearFullHint();
     renderWork();
   },
   apply: () => {
@@ -1618,7 +1595,7 @@ document.addEventListener('change', event => {
   if (event.target.id === 'full-target') {
     clearFullHint();
     full.targetSlot = event.target.value === '' ? null : Number(event.target.value);
-    if (full.targetSlot !== null && showPairSolutions) showFullHint();
+    if (full.targetSlot !== null) showFullHint();
     else renderWork();
     return;
   }

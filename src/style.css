@@ -234,6 +234,9 @@ h1 { font-size: clamp(38px, 4.1vw, 56px); line-height: 1.09; letter-spacing: -.0
 .last-layer-progress li.done { color: var(--green); }
 .last-layer-progress small { color: var(--muted); }
 .last-layer-algorithm { display: grid; gap: 6px; margin-top: 12px; padding: 9px 10px; border: 1px solid var(--edge); border-radius: 6px; background: #15181e; font-size: 12px; }
+.last-layer-algorithm strong { color: var(--accent); }
+.last-layer-algorithm strong span { font: 700 14px var(--mono); }
+.last-layer-algorithm small { margin-top: 3px; color: var(--muted); font-size: 11px; }
 .last-layer-algorithm code { display: flex; flex-wrap: wrap; gap: 6px; font: 700 14px var(--mono); }
 .last-layer-algorithm .matched { color: var(--green); text-decoration: underline; text-underline-offset: 3px; }
 .case-list { list-style: none; padding: 0; margin: 0; max-height: 454px; min-height: 280px; overflow: auto; scrollbar-gutter: stable; }
@@ -287,9 +290,6 @@ h1 { font-size: clamp(38px, 4.1vw, 56px); line-height: 1.09; letter-spacing: -.0
 .split-review .demo { margin-bottom: 9px; }
 
 .grip-picker { margin-top: 10px; padding: 9px 10px; border: 1px solid #363d49; border-radius: 7px; background: #1a1f27; }
-.grip-hold, .preferred-grip { display: flex; flex-wrap: wrap; gap: 4px 8px; color: var(--muted); font-size: 11px; }
-.grip-hold strong, .preferred-grip strong { color: var(--ink); }
-.preferred-grip { margin: 9px 0 0; }
 .grip-front { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
 .grip-front > span, .grip-top label { margin-right: 3px; color: var(--muted); font-size: 10px; font-weight: 800; }
 .grip-color { display: inline-flex; align-items: center; gap: 5px; padding: 5px 7px; }
@@ -407,7 +407,6 @@ dialog .actions { margin-top: 16px; flex-wrap: wrap; }
 .pair-actions { flex-wrap: wrap; gap: 6px; margin-top: 9px; }
 .pair-actions .button { min-height: 36px; padding-inline: 10px; font-size: 12px; }
 .pair-actions .button:first-child { flex: none; }
-.pair-actions .solution-toggle { margin-left: auto; }
 .grip-picker.grip-more { margin-top: 6px; padding: 6px 9px; }
 .grip-picker summary { width: auto; font-size: 11px; }
 .pair-practice .solutions { margin-top: 6px; gap: 4px; }
