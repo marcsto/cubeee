@@ -589,6 +589,7 @@ function lastLayerMarkup() {
           ${lastLayerCases.filter(candidate => candidate.look === stage).map(candidate => `<option value="${candidate.id}" ${choice === candidate.id ? 'selected' : ''}>${candidate.name}</option>`).join('')}
         </optgroup>`).join('')}
       </select>${icon('ChevronDown')}</div>
+      ${lastLayerMode === 'oll' ? `<a class="text-button" href="${import.meta.env.BASE_URL}oll-corners.pdf" target="_blank" rel="noopener">Corner sheet (PDF)</a>` : ''}
     </div>`}
     <div class="phase-card last-layer-card">
       <div class="section-line">
